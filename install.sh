@@ -32,9 +32,14 @@ curl -fsSL -o "$tmp/SHA256SUMS" "$BASE/SHA256SUMS" || die "could not fetch SHA25
 (cd "$tmp" && grep " zwieback-$arch\$" SHA256SUMS | sha256sum -c -) >/dev/null 2>&1 ||
 	die "checksum mismatch for zwieback-$arch; try again"
 
+# Make sure it actually runs here before replacing a working install.
+chmod 755 "$tmp/zwieback-$arch"
+ver=$("$tmp/zwieback-$arch" version 2>/dev/null) ||
+	die "zwieback-$arch won't run on this machine ($(uname -m)); nothing was changed"
+
 mkdir -p "$(dirname "$DEST")"
 install -m 755 "$tmp/zwieback-$arch" "$DEST"
-echo "==> Installed $("$DEST" version) to $DEST"
+echo "==> Installed $ver to $DEST"
 cat <<'MSG'
 
 Next:
