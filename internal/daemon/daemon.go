@@ -122,7 +122,7 @@ func Run(name string) (err error) {
 		if err := d.vt.Switch(slot); err != nil {
 			logger.Printf("hotkey: %v", err)
 		}
-	}, logger)
+	}, func() bool { return d.vt.Active() != 1 }, logger)
 
 	ln, err := d.listen()
 	if err != nil {

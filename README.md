@@ -59,9 +59,13 @@ Slot 1 is ChromeOS. Slots 2–10 are Linux sessions.
 
 | From | Do | Goes to |
 |---|---|---|
-| ChromeOS | **Ctrl+Alt+Shift+Back** / **Forward** / **Refresh** … | slot 1 / 2 / 3 … (top-row key N = slot N) |
-| Linux | **Ctrl+Alt+F1** / **F2** … (handled by the compositor, as on any Linux) | slot 1 / 2 … |
+| anywhere | **Ctrl+Alt+Shift+**top-row key N | slot N |
+| Linux | **Ctrl+Alt+**top-row key N (no Shift needed, like Ctrl+Alt+F<N> on a PC) | slot N |
 | anywhere | `zwieback switch N` (works from a terminal inside Linux too) | slot N |
+
+"Top-row key N" means the Nth key by position: the leftmost (Back) is slot 1, the next one slot 2, and so on. On newer keyboards with no Forward key (steelix and most Chromebooks since 2020) that's Back = 1, Refresh = 2, Fullscreen = 3; zwieback reads each keyboard's real top-row order from the kernel (`function_row_physmap`, the same file Chrome reads). Press the whole combo, then let go: the switch happens on release.
+
+In ChromeOS, Ctrl+Alt without Shift stays Chrome's (Ctrl+Alt+Refresh opens the VT2 developer console), and Ctrl+Alt+Shift+Refresh also makes ChromeOS do its own little window-spin animation as you leave. That's Chrome's shortcut, not a bug, and zwieback can't hide the key from Chrome without breaking ChromeOS's keyboard.
 
 To start another Wayland session in its own slot, run it as a command:
 
@@ -118,7 +122,7 @@ status                                        show sessions
 ## Known issues / caveats
 
 - **Untested on real hardware.** Most likely to break: Chrome's `DisplayService` behaviour on current ChromeOS, and suspend/resume while Linux is on screen. If the screen gets stuck, `zwieback switch 1` from SSH or a Linux terminal, or `sudo zwieback stop --all`.
-- **Ctrl+Alt+Shift+top-row works everywhere** (zwieback samples held keys, so the compositor's keyboard grab doesn't hide it). **Ctrl+Alt+F1 inside Linux** depends on the compositor and relies on your keyboard's top row sending F-keys (newer "Vivaldi" keyboards do). Older keyboards send Back/Forward media keys, which compositors don't treat as VT switches. Use `zwieback switch 1` from a terminal, or bind a key in your compositor to run it.
+- **Hotkeys are zwieback's, not the compositor's.** zwieback samples which keys are held, so the compositor's keyboard grab doesn't hide them. Chromebook top rows send Back/Refresh/... media keys rather than F-keys, which compositors don't treat as VT switches, so Denial's own Ctrl+Alt+F<N> only helps with an external keyboard. `zwieback switch 1` from a terminal always works.
 - **Some ARM Chromebooks ship a GPU driver Mesa can't use** (ARM's proprietary Mali `kbase` driver instead of panfrost/panthor; MediaTek boards like corsola/steelix are all like this). By default Denial falls back to CPU rendering there: it works, but it's slow, so turn the glass/blur effects down. `sudo zwieback gpu` shows what was detected. For those boards there's an experimental way out, below.
 
 ### Experimental: ChromeOS's Mali driver (`zwieback gpu mali`)

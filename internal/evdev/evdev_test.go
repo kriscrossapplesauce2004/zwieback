@@ -116,3 +116,71 @@ func TestEviocgkeyNumber(t *testing.T) {
 		t.Fatalf("EVIOCGKEY(%d) = %#x, want %#x", len(b), got, want)
 	}
 }
+
+// steelix (corsola): function_row_physmap and the keymap from its device tree.
+var steelixPhysmap = "02 32 22 12 34 24 14 29 19 04\n"
+var steelixKeymap = map[uint32]int{
+	0x02: KeyBack, 0x32: KeyRefresh, 0x22: KeyZoom, 0x12: KeyScale,
+	0x34: KeyBrightDown, 0x24: KeyBrightUp, 0x14: 248, /* KEY_MICMUTE */
+	0x29: KeyMute, 0x19: KeyVolumeDown, 0x04: KeyVolumeUp,
+}
+
+func steelixSlots(t *testing.T) map[int]int {
+	t.Helper()
+	m := topRowSlots(parsePhysmap(steelixPhysmap), func(sc uint32) (int, bool) {
+		k, ok := steelixKeymap[sc]
+		return k, ok
+	})
+	if m == nil {
+		t.Fatal("no slots")
+	}
+	return m
+}
+
+func TestTopRowFromPhysmap(t *testing.T) {
+	m := steelixSlots(t)
+	want := map[int]int{KeyBack: 1, KeyRefresh: 2, KeyZoom: 3, KeyScale: 4, KeyBrightDown: 5,
+		KeyBrightUp: 6, 248: 7, KeyMute: 8, KeyVolumeDown: 9, KeyVolumeUp: 10}
+	for k, s := range want {
+		if m[k] != s {
+			t.Fatalf("key %d -> slot %d, want %d (map %v)", k, m[k], s, m)
+		}
+	}
+	if parsePhysmap("zz 02") != nil || parsePhysmap("") != nil {
+		t.Fatal("bad physmap parsed")
+	}
+}
+
+func TestComboUsesKeyboardLayout(t *testing.T) {
+	// The bug: on steelix, Refresh is the 2nd key but the classic table says 3.
+	c := Combo{Slots: steelixSlots(t)}
+	press(&c, KeyLeftCtrl, KeyLeftAlt, KeyLeftShift, KeyRefresh)
+	if s := release(&c, KeyRefresh, KeyLeftShift, KeyLeftAlt, KeyLeftCtrl); s != 2 {
+		t.Fatalf("ctrl+alt+shift+refresh on steelix = slot %d, want 2", s)
+	}
+	// An external keyboard's F-keys still work through the fallback.
+	press(&c, KeyLeftCtrl, KeyLeftAlt, KeyLeftShift, KeyF1)
+	if s := release(&c, KeyF1, KeyLeftShift, KeyLeftAlt, KeyLeftCtrl); s != 1 {
+		t.Fatalf("F1 = slot %d, want 1", s)
+	}
+}
+
+func TestComboNoShiftOnlyWhenAllowed(t *testing.T) {
+	linux := false
+	c := Combo{Slots: steelixSlots(t), NoShift: func() bool { return linux }}
+	press(&c, KeyLeftCtrl, KeyLeftAlt, KeyBack)
+	if s := release(&c, KeyBack, KeyLeftAlt, KeyLeftCtrl); s != 0 {
+		t.Fatalf("ctrl+alt+back in ChromeOS fired %d", s)
+	}
+	linux = true
+	press(&c, KeyLeftCtrl, KeyLeftAlt, KeyBack)
+	if s := release(&c, KeyBack, KeyLeftAlt, KeyLeftCtrl); s != 1 {
+		t.Fatalf("ctrl+alt+back in Linux = %d, want 1", s)
+	}
+}
+
+func TestEviocgkeycodeNumber(t *testing.T) {
+	if eviocgkeycode != 0x80084504 {
+		t.Fatalf("EVIOCGKEYCODE = %#x", eviocgkeycode)
+	}
+}

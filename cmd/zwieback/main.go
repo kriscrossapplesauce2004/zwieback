@@ -26,8 +26,9 @@ Desktop sessions ("VTs"; slot 1 is ChromeOS):
   stop     [-s slot | --all]                    stop a session, or everything
   status                                        show sessions
 
-Hotkeys: Ctrl+Alt+Shift+<top-row key N> jumps to slot N from ChromeOS;
-inside Linux, the compositor's Ctrl+Alt+F<N> does the same.
+Hotkeys: Ctrl+Alt+Shift+<top-row key N> jumps to slot N from anywhere
+(Back = 1, the next key = 2, ...); inside Linux, Ctrl+Alt+<top-row key N>
+does the same.
 
 Run as root (sudo) from the ChromeOS shell. switch/status/stop/start also
 work from inside the chroot.

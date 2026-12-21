@@ -14,9 +14,25 @@ import (
 // fires once every key has been released: if we switched while keys were
 // still down, the new owner would grab the keyboard and ChromeOS would never
 // see the key-ups, leaving Ctrl/Alt/Shift stuck when you come back.
+//
+// Ctrl+Alt+<top-row> without Shift also counts while NoShift says so: the
+// daemon allows it while Linux is on screen, like Ctrl+Alt+F<n> on a PC. In
+// ChromeOS those are Chrome's own shortcuts (Ctrl+Alt+Refresh opens the VT2
+// console), so there it takes Shift.
 type Combo struct {
+	// Slots maps this keyboard's top-row keys to slots (see TopRow); keys
+	// it doesn't list fall back to SlotForKey.
+	Slots   map[int]int
+	NoShift func() bool
 	down    map[int]bool
 	pending int
+}
+
+func (c *Combo) slotFor(code int) int {
+	if s, ok := c.Slots[code]; ok {
+		return s
+	}
+	return SlotForKey(code)
 }
 
 func (c *Combo) mods() (ctrl, alt, shift bool) {
@@ -34,8 +50,8 @@ func (c *Combo) Feed(code int, value int32) int {
 	switch value {
 	case 1:
 		c.down[code] = true
-		if ctrl, alt, shift := c.mods(); ctrl && alt && shift {
-			if slot := SlotForKey(code); slot > 0 {
+		if ctrl, alt, shift := c.mods(); ctrl && alt && (shift || c.NoShift != nil && c.NoShift()) {
+			if slot := c.slotFor(code); slot > 0 {
 				c.pending = slot
 			}
 		}
@@ -81,10 +97,11 @@ func (c *Combo) Diff(prev, cur *KeyBits) int {
 }
 
 // Listen watches every keyboard for Ctrl+Alt+Shift+<top-row N> and calls fn(N).
+// noShift, if set, says when Ctrl+Alt+<top-row N> is enough (see Combo).
 // It samples which keys are held (EVIOCGKEY) instead of reading events: while
 // Linux is on screen the compositor holds an exclusive grab on the keyboard,
 // so an event reader would hear nothing exactly when the hotkey matters.
-func Listen(ctx context.Context, fn func(slot int), logger *log.Logger) {
+func Listen(ctx context.Context, fn func(slot int), noShift func() bool, logger *log.Logger) {
 	var mu sync.Mutex
 	open := map[string]bool{}
 	scan := func() {
@@ -99,7 +116,7 @@ func Listen(ctx context.Context, fn func(slot int), logger *log.Logger) {
 			mu.Unlock()
 			go func(path string) {
 				defer func() { mu.Lock(); delete(open, path); mu.Unlock() }()
-				watch(ctx, path, fn, logger)
+				watch(ctx, path, fn, noShift, logger)
 			}(m)
 		}
 	}
@@ -116,7 +133,7 @@ func Listen(ctx context.Context, fn func(slot int), logger *log.Logger) {
 	}
 }
 
-func watch(ctx context.Context, path string, fn func(int), logger *log.Logger) {
+func watch(ctx context.Context, path string, fn func(int), noShift func() bool, logger *log.Logger) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return
@@ -128,10 +145,19 @@ func watch(ctx context.Context, path string, fn func(int), logger *log.Logger) {
 		<-ctx.Done()
 		return
 	}
-	if logger != nil {
-		logger.Printf("hotkeys: watching %s", path)
+	combo := Combo{Slots: TopRow(fd, path), NoShift: noShift}
+	if combo.Slots == nil && caps.HasKey(KeyRefresh) && !caps.HasKey(KeyForward) {
+		// A newer layout whose kernel doesn't publish it: no Forward key,
+		// so Refresh and the keys after it sit one place further left.
+		combo.Slots = map[int]int{KeyBack: 1, KeyRefresh: 2, KeyZoom: 3, KeyScale: 4}
 	}
-	var combo Combo
+	if logger != nil {
+		if combo.Slots != nil {
+			logger.Printf("hotkeys: watching %s (top row from function_row_physmap: %v)", path, combo.Slots)
+		} else {
+			logger.Printf("hotkeys: watching %s", path)
+		}
+	}
 	var prev, cur KeyBits
 	if KeyState(fd, &prev) != nil {
 		return
