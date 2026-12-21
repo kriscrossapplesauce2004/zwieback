@@ -25,7 +25,26 @@ type Options struct {
 	Password string
 	// Desktop installs the Denial desktop. Off gives a CLI-only chroot.
 	Desktop bool
-	Log     io.Writer
+	// Rice, if set, is a Denial plugin selected for the user's desktop.
+	Rice *Rice
+	Log  io.Writer
+}
+
+// Rice is a Denial plugin distributed through Git, plus the stock plugins it
+// takes the place of (Denial refuses two providers of the same feature).
+type Rice struct {
+	Name     string
+	URL      string
+	Path     string // package path inside the repository
+	Replaces []string
+}
+
+// DefaultRice is the desktop zwieback sets up unless told not to.
+var DefaultRice = Rice{
+	Name:     "denial_material_you",
+	URL:      "https://github.com/kriscrossapplesauce2004/denial-material-you",
+	Path:     "plugin/denial_material_you",
+	Replaces: []string{"denial_launcher"},
 }
 
 // Distro knows how to fetch and configure one distribution.

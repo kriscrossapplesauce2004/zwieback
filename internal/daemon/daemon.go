@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,6 +44,8 @@ type daemon struct {
 	gpu      gpu.Info
 	shutdown chan struct{}
 	helpers  []*exec.Cmd
+	ctx      context.Context
+	applying atomic.Bool
 }
 
 // Run runs the daemon for chroot name until stopped.
@@ -102,6 +105,7 @@ func Run(name string) (err error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	d.ctx = ctx
 	go evdev.Listen(ctx, func(slot int) {
 		logger.Printf("hotkey: slot %d", slot)
 		if err := d.vt.Switch(slot); err != nil {
@@ -279,8 +283,81 @@ func (d *daemon) launch(argv []string) vt.Launch {
 		if err := cmd.Start(); err != nil {
 			return nil, err
 		}
+		if d.meta.PluginsPending && filepath.Base(argv[0]) == "denial-session" {
+			go d.applyPlugins(rt, cmd.Process.Pid)
+		}
 		return cmd, nil
 	}
+}
+
+// applyPlugins builds and switches to the plugin selection made at create
+// time. denial-plugins only does that from inside a running Denial, so wait
+// for the session's control socket, then run it as the user.
+func (d *daemon) applyPlugins(rt string, sessionPid int) {
+	if !d.applying.CompareAndSwap(false, true) {
+		return
+	}
+	defer d.applying.Store(false)
+	sock := d.c.Path(rt + "/denial/control.sock")
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		if fi, err := os.Stat(sock); err == nil && fi.Mode()&os.ModeSocket != 0 {
+			break
+		}
+		if time.Now().After(deadline) || syscall.Kill(sessionPid, 0) != nil {
+			d.log.Printf("plugins: Denial never came up; will try at the next login")
+			return
+		}
+		select {
+		case <-d.ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+	// Let the shell finish starting before we swap it out from under itself.
+	select {
+	case <-d.ctx.Done():
+		return
+	case <-time.After(10 * time.Second):
+	}
+
+	lf, err := os.OpenFile(filepath.Join(paths.LogDir(), d.c.Name+"-plugins.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		d.log.Printf("plugins: %v", err)
+		return
+	}
+	defer lf.Close()
+	env := append(d.c.UserEnv(d.user), "XDG_RUNTIME_DIR="+rt)
+	cmd, err := d.c.Command(d.user, []string{"denial-plugins", "apply"}, env)
+	if err != nil {
+		d.log.Printf("plugins: %v", err)
+		return
+	}
+	cmd.Stdout, cmd.Stderr = lf, lf
+	cmd.SysProcAttr.Setsid = true
+	d.log.Printf("plugins: building and applying %s (log: %s)", d.meta.Rice, lf.Name())
+	if err := cmd.Start(); err != nil {
+		d.log.Printf("plugins: %v", err)
+		return
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err = <-done:
+	case <-d.ctx.Done():
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		<-done
+		return
+	}
+	if err != nil {
+		d.log.Printf("plugins: denial-plugins apply failed: %v; will retry at the next login, or run it yourself in a Denial terminal", err)
+		return
+	}
+	d.meta.PluginsPending = false
+	if err := d.meta.Save(); err != nil {
+		d.log.Printf("plugins: saving metadata: %v", err)
+	}
+	d.log.Printf("plugins: %s applied", d.meta.Rice)
 }
 
 func (d *daemon) listen() (net.Listener, error) {

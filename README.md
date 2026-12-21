@@ -4,7 +4,7 @@
 
 zwieback is a spiritual successor to [crouton](https://github.com/dnschneid/crouton), which hasn't seen meaningful updates in years. It is not affiliated with crouton or its authors.
 
-> **Status: early.** The install pipeline and the seat/session machinery are tested end to end on x86_64 and on aarch64 (under qemu): full Arch/ALARM + Denial installs, plus the real libseat talking to zwieback's fake logind through session start, VT switch-away, switch-back and teardown. The ChromeOS display handoff (taking the screen from Chrome) **has not been run on real hardware yet**. Expect rough edges and please file issues with your board name (`cat /etc/lsb-release`) and `/usr/local/zwieback/logs/`.
+> **Status: early.** The install pipeline and the seat/session machinery are tested end to end on x86_64 and on aarch64 (under qemu): full Arch/ALARM + Denial installs, the Material You rice selection on both arches, plus the real libseat talking to zwieback's fake logind through session start, VT switch-away, switch-back and teardown. The ChromeOS display handoff (taking the screen from Chrome) **has not been run on real hardware yet**. Expect rough edges and please file issues with your board name (`cat /etc/lsb-release`) and `/usr/local/zwieback/logs/`.
 
 ## What's different from crouton
 
@@ -39,6 +39,12 @@ Then create your Linux environment. This downloads around 1 GB and asks for a us
 ```sh
 sudo zwieback create
 ```
+
+### The rice
+
+By default you get Denial wearing [denial-material-you](https://github.com/kriscrossapplesauce2004/denial-material-you), a Material You theme that ships as a Denial plugin. `create` adds it to your plugin selection (and drops Denial's stock app launcher, since the rice brings its own). Denial can only build plugins from inside a running session, so the first time you `zwieback start`, the daemon waits for Denial to come up and then runs `denial-plugins apply` for you. That compiles the plugin, which takes a few minutes, and then the desktop switches over on its own. Progress goes to `/usr/local/zwieback/logs/NAME-plugins.log`. If it fails, it tries again at your next login, or you can run `denial-plugins apply` yourself in a Denial terminal.
+
+Want stock Denial instead? `sudo zwieback create --no-rice`. On an existing chroot: `denial-plugins defaults && denial-plugins apply`.
 
 ## Use
 
@@ -77,7 +83,8 @@ sudo zwieback stop --all       # end everything, stop the daemon, unmount
 ### All commands
 
 ```
-create   [-n name] [-u user] [--no-desktop]   install Arch Linux (ARM) + Denial
+create   [-n name] [-u user] [--no-desktop] [--no-rice]
+                                              install Arch Linux (ARM) + Denial
 enter    [-n name] [-u user] [-- cmd...]      shell (or command) in a chroot
 list                                          list chroots
 delete   -n name                              delete a chroot
@@ -114,6 +121,7 @@ status                                        show sessions
 - **Ctrl+Alt+F1 inside Linux** relies on your keyboard's top row sending F-keys (newer "Vivaldi" keyboards do). Older keyboards send Back/Forward media keys, which compositors don't treat as VT switches. Use `zwieback switch 1` from a terminal, or bind a key in your compositor to run it.
 - **Some ARM Chromebooks ship a GPU driver Mesa can't use** (ARM's proprietary Mali `kbase` driver instead of panfrost/panthor). There Denial falls back to CPU rendering: it works, but it's slow, so turn the glass/blur effects down. `zwieback status` shows what was detected.
 - **No systemd.** Services that only start through systemd don't run. Arch's polkit now relies on systemd socket activation for its auth helper, so graphical password prompts may not work. `sudo` in a terminal does.
+- **The rice build hasn't been watched on real hardware.** This VM has no GPU, so Denial can't start here and `denial-plugins apply` was never run against a live session. The selection step and the daemon's first-login trigger are tested; the compile itself is up to Denial's plugin manager.
 - **No audio, clipboard sharing or Downloads folder yet.** v1 is deliberately basic.
 - Networks with TLS inspection (schools, offices): set `ZWIEBACK_EXTRA_CA=/path/to/ca.crt` for `create`. Proxy variables (`https_proxy`, …) are passed through.
 
@@ -122,7 +130,7 @@ status                                        show sessions
 | Path | What |
 |---|---|
 | `/usr/local/zwieback/chroots/NAME` | the chroot's root filesystem |
-| `/usr/local/zwieback/logs/` | daemon and per-slot session logs |
+| `/usr/local/zwieback/logs/` | daemon, per-slot session and plugin build logs |
 | `/usr/local/zwieback/cache/` | downloaded rootfs tarballs (safe to delete) |
 | `/run/zwieback/` | runtime state and control socket |
 

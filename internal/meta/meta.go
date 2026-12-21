@@ -14,12 +14,17 @@ import (
 
 // Meta describes an installed chroot.
 type Meta struct {
-	Name    string    `json:"name"`
-	Distro  string    `json:"distro"`
-	Arch    string    `json:"arch"`
-	User    string    `json:"user"`
-	Desktop bool      `json:"desktop"`
-	Created time.Time `json:"created"`
+	Name    string `json:"name"`
+	Distro  string `json:"distro"`
+	Arch    string `json:"arch"`
+	User    string `json:"user"`
+	Desktop bool   `json:"desktop"`
+	// Rice names the Denial plugin selected at create time.
+	Rice string `json:"rice,omitempty"`
+	// PluginsPending means the selection still has to be built and applied
+	// from inside a running Denial session.
+	PluginsPending bool      `json:"plugins_pending,omitempty"`
+	Created        time.Time `json:"created"`
 }
 
 // Load reads metadata for name.

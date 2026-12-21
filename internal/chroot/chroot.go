@@ -560,6 +560,19 @@ func (c *Chroot) Run(argv ...string) error {
 	return nil
 }
 
+// RunAs runs argv inside the chroot as u with stdio attached, from u's home.
+func (c *Chroot) RunAs(u *User, argv ...string) error {
+	cmd, err := c.Command(u, argv, c.UserEnv(u))
+	if err != nil {
+		return err
+	}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("[%s] %s: %w", c.Name, strings.Join(argv, " "), err)
+	}
+	return nil
+}
+
 // RunCapture is Run that also returns the tail of the combined output, for
 // callers that need to react to specific failures.
 func (c *Chroot) RunCapture(argv ...string) (string, error) {

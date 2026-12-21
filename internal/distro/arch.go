@@ -220,6 +220,11 @@ func (a archLinux) Configure(ctx context.Context, c *chroot.Chroot, o Options) e
 		if err := a.installDenial(ctx, c, o); err != nil {
 			return err
 		}
+		if o.Rice != nil {
+			if err := selectRice(c, o); err != nil {
+				return err
+			}
+		}
 	}
 
 	// gpg-agent and dirmngr from pacman-key would pin the mounts.
@@ -272,11 +277,38 @@ func (archLinux) installDenial(ctx context.Context, c *chroot.Chroot, o Options)
 		vulkan = []string{"vulkan-panfrost", "vulkan-freedreno"}
 	}
 	vulkan = append(vulkan, "vulkan-swrast")
-	pkgs := []string{"denial", "foot", "ttf-dejavu", "noto-fonts", "xdg-user-dirs"}
+	// denial-plugin-manager rebuilds plugins after Denial updates; diffutils
+	// has the cmp that denial-session calls.
+	pkgs := []string{"denial", "denial-plugin-manager", "diffutils", "foot", "ttf-dejavu", "noto-fonts", "xdg-user-dirs"}
 	for _, p := range vulkan {
 		if _, err := c.Output("pacman", "-Si", p); err == nil {
 			pkgs = append(pkgs, p)
 		}
 	}
 	return pacman(c, o.Log, append([]string{"-S", "--noconfirm", "--needed"}, pkgs...)...)
+}
+
+// selectRice puts the rice in the user's Denial plugin selection. Building
+// it needs a running Denial, so the daemon runs `denial-plugins apply` once
+// the first session is up.
+func selectRice(c *chroot.Chroot, o Options) error {
+	r := o.Rice
+	fmt.Fprintf(o.Log, "==> Selecting the %s rice\n", r.Name)
+	u, err := c.LookupUser(o.User)
+	if err != nil {
+		return err
+	}
+	argv := []string{"denial-plugins", "add", r.URL}
+	if r.Path != "" {
+		argv = append(argv, "--path", r.Path)
+	}
+	if err := c.RunAs(u, argv...); err != nil {
+		return err
+	}
+	for _, p := range r.Replaces {
+		if err := c.RunAs(u, "denial-plugins", "remove", p); err != nil {
+			return err
+		}
+	}
+	return nil
 }

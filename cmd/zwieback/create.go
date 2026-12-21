@@ -32,8 +32,9 @@ func cmdCreate(args []string) error {
 	user := fs.String("u", "", "username to create (prompted if empty)")
 	pwStdin := fs.Bool("password-stdin", false, "read the user's password from stdin")
 	noDesktop := fs.Bool("no-desktop", false, "skip installing the Denial desktop")
+	noRice := fs.Bool("no-rice", false, "keep stock Denial instead of the Material You rice")
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: zwieback create [-n name] [-u user] [-d distro] [-a arch] [--no-desktop] [--password-stdin]")
+		fmt.Fprintln(os.Stderr, "usage: zwieback create [-n name] [-u user] [-d distro] [-a arch] [--no-desktop] [--no-rice] [--password-stdin]")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
@@ -122,12 +123,20 @@ func cmdCreate(args []string) error {
 	if err := c.Mount(); err != nil {
 		return err
 	}
+	var rice *distro.Rice
+	if !*noDesktop && !*noRice {
+		r := distro.DefaultRice
+		rice = &r
+	}
 	if err := d.Configure(ctx, c, distro.Options{
-		Arch: *arch, User: *user, Password: password, Desktop: !*noDesktop, Log: os.Stdout,
+		Arch: *arch, User: *user, Password: password, Desktop: !*noDesktop, Rice: rice, Log: os.Stdout,
 	}); err != nil {
 		return err
 	}
 	m := &meta.Meta{Name: *name, Distro: d.Name(), Arch: *arch, User: *user, Desktop: !*noDesktop, Created: time.Now().UTC()}
+	if rice != nil {
+		m.Rice, m.PluginsPending = rice.Name, true
+	}
 	if err := m.Save(); err != nil {
 		return err
 	}
@@ -139,6 +148,9 @@ func cmdCreate(args []string) error {
 	fmt.Printf("  Shell:    sudo zwieback enter -n %s\n", *name)
 	if !*noDesktop {
 		fmt.Printf("  Desktop:  sudo zwieback start -n %s\n", *name)
+		if rice != nil {
+			fmt.Println("            (the first login builds the rice; give it a few minutes)")
+		}
 		fmt.Println("  Switch:   Ctrl+Alt+Shift+Back = ChromeOS, Ctrl+Alt+Shift+Forward = Linux (Ctrl+Alt+F1/F2 from inside Linux)")
 	}
 	return nil
