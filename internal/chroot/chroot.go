@@ -573,8 +573,9 @@ func (c *Chroot) RunAs(u *User, argv ...string) error {
 	return nil
 }
 
-// RunCapture is Run that also returns the tail of the combined output, for
-// callers that need to react to specific failures.
+// RunCapture is Run that also returns the tail of stderr, for callers that
+// need to react to specific failures. stdout stays on the terminal so tools
+// like pacman still see a TTY and draw their progress bars.
 func (c *Chroot) RunCapture(argv ...string) (string, error) {
 	r := RootUser()
 	cmd, err := c.Command(nil, argv, c.UserEnv(r))
@@ -583,7 +584,7 @@ func (c *Chroot) RunCapture(argv ...string) (string, error) {
 	}
 	cmd.Dir = "/"
 	t := &tailBuf{max: 64 << 10}
-	cmd.Stdout = io.MultiWriter(os.Stdout, t)
+	cmd.Stdout = os.Stdout
 	cmd.Stderr = io.MultiWriter(os.Stderr, t)
 	if err := cmd.Run(); err != nil {
 		return t.String(), fmt.Errorf("[%s] %s: %w", c.Name, strings.Join(argv, " "), err)
