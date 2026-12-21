@@ -3,13 +3,16 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 export CGO_ENABLED := 0
 
 .PHONY: all test clean
-all: dist/zwieback-x86_64 dist/zwieback-aarch64
+all: dist/zwieback-x86_64 dist/zwieback-aarch64 dist/SHA256SUMS
 
 dist/zwieback-x86_64: $(shell find . -name '*.go') go.mod go.sum
 	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o $@ ./cmd/zwieback
 
 dist/zwieback-aarch64: $(shell find . -name '*.go') go.mod go.sum
 	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o $@ ./cmd/zwieback
+
+dist/SHA256SUMS: dist/zwieback-x86_64 dist/zwieback-aarch64
+	cd dist && sha256sum zwieback-x86_64 zwieback-aarch64 > SHA256SUMS
 
 test:
 	go vet ./...
