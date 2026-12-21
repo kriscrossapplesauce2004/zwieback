@@ -28,11 +28,10 @@ zwieback is a spiritual successor to [crouton](https://github.com/dnschneid/crou
 In crosh (Ctrl+Alt+T), type `shell`, then:
 
 ```sh
-curl -fL -o /tmp/zwieback "https://github.com/kriscrossapplesauce2004/zwieback/releases/latest/download/zwieback-$(uname -m)"
-sudo install -D -m 755 /tmp/zwieback /usr/local/bin/zwieback
+curl -fsSL https://raw.githubusercontent.com/kriscrossapplesauce2004/zwieback/main/install.sh | sudo sh
 ```
 
-No release yet? Build it on any Linux box with Go 1.24+ (`make all`) and copy `dist/zwieback-x86_64` or `dist/zwieback-aarch64` over.
+That picks the right binary for your CPU (x86_64 or 64-bit ARM), checks it against `SHA256SUMS` and installs it to `/usr/local/bin/zwieback`. Run it again to update. The binaries live on the repo's [`bin`](https://github.com/kriscrossapplesauce2004/zwieback/tree/bin) branch.
 
 Then create your Linux environment. This downloads around 1 GB and asks for a username and password. You need the password for `sudo` and Denial's lock screen.
 
@@ -139,6 +138,7 @@ status                                        show sessions
 ```sh
 make test   # go vet + unit tests
 make all    # dist/zwieback-x86_64, dist/zwieback-aarch64 (static, CGO off)
+make publish VERSION=v0.1.1   # build and force-push dist/ to the bin branch
 ```
 
 Distro plugins live in `internal/distro`: implement `Distro` (fetch and verify a rootfs, configure it, name a default session) and `Register` it.
