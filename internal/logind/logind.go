@@ -230,7 +230,7 @@ func (m *Manager) SetLeader(s *Session, pid int) {
 	m.mu.Lock()
 	s.leader = uint32(pid)
 	m.mu.Unlock()
-	s.props.SetMust(sessionIface, "Leader", uint32(pid))
+	setProp(s.props, sessionIface, "Leader", uint32(pid))
 	m.writeStateFiles()
 }
 
@@ -279,8 +279,8 @@ func (m *Manager) Activate(s *Session) {
 	m.updateSeatLocked()
 	m.writeStateFilesLocked()
 	m.mu.Unlock()
-	s.props.SetMust(sessionIface, "Active", true)
-	s.props.SetMust(sessionIface, "State", "active")
+	setProp(s.props, sessionIface, "Active", true)
+	setProp(s.props, sessionIface, "State", "active")
 	m.logf("session %s active", s.ID)
 }
 
@@ -335,8 +335,8 @@ wait:
 	m.updateSeatLocked()
 	m.writeStateFilesLocked()
 	m.mu.Unlock()
-	s.props.SetMust(sessionIface, "Active", false)
-	s.props.SetMust(sessionIface, "State", "online")
+	setProp(s.props, sessionIface, "Active", false)
+	setProp(s.props, sessionIface, "State", "online")
 	m.logf("session %s inactive", s.ID)
 }
 
@@ -384,8 +384,8 @@ func (m *Manager) updateSeatLocked() {
 	}
 	// prop.SetMust emits signals; do it off-lock to avoid re-entrancy.
 	go func() {
-		m.seatProp.SetMust(seatIface, "Sessions", refs)
-		m.seatProp.SetMust(seatIface, "ActiveSession", active)
+		setProp(m.seatProp, seatIface, "Sessions", refs)
+		setProp(m.seatProp, seatIface, "ActiveSession", active)
 	}()
 }
 
@@ -442,6 +442,18 @@ func (m *Manager) writeStateFilesLocked() {
 			"# zwieback fake logind\nNAME=%s\nSTATE=%s\nRUNTIME=/run/user/%d\nDISPLAY=%s\nSESSIONS=%s\nSEATS=%s\nACTIVE_SESSIONS=%s\n",
 			ss[0].User, state, uid, display, strings.Join(sids, " "), seatID, display))
 	}
+}
+
+// setProp updates a property and emits PropertiesChanged. godbus's SetMust
+// panics if emitting fails (e.g. the bus went away during shutdown), which
+// would kill the daemon before it unmounts the chroot.
+func setProp(p *prop.Properties, iface, name string, v interface{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("logind: set %s.%s: %v", iface, name, r)
+		}
+	}()
+	p.SetMust(iface, name, v)
 }
 
 func atomicWrite(path, content string) {

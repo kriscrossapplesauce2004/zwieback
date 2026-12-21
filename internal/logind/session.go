@@ -324,7 +324,7 @@ func (o *sessionObj) SetType(sender dbus.Sender, typ string) *dbus.Error {
 	s.typ = typ
 	s.m.writeStateFilesLocked()
 	s.m.mu.Unlock()
-	s.props.SetMust(sessionIface, "Type", typ)
+	setProp(s.props, sessionIface, "Type", typ)
 	return nil
 }
 
@@ -342,12 +342,12 @@ func (o *sessionObj) Unlock() *dbus.Error {
 }
 
 func (o *sessionObj) SetIdleHint(idle bool) *dbus.Error {
-	o.s.props.SetMust(sessionIface, "IdleHint", idle)
+	setProp(o.s.props, sessionIface, "IdleHint", idle)
 	return nil
 }
 
 func (o *sessionObj) SetLockedHint(locked bool) *dbus.Error {
-	o.s.props.SetMust(sessionIface, "LockedHint", locked)
+	setProp(o.s.props, sessionIface, "LockedHint", locked)
 	return nil
 }
 

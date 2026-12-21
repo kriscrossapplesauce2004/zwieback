@@ -12,9 +12,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kriscrossapplesauce2004/zwieback/internal/chroot"
 	"github.com/kriscrossapplesauce2004/zwieback/internal/ctl"
 	"github.com/kriscrossapplesauce2004/zwieback/internal/daemon"
 	"github.com/kriscrossapplesauce2004/zwieback/internal/host"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/meta"
 	"github.com/kriscrossapplesauce2004/zwieback/internal/paths"
 )
 
@@ -135,12 +137,25 @@ func cmdStop(args []string) error {
 	all := fs.Bool("all", false, "stop every session, the daemon, and unmount (kills all chroot processes)")
 	fs.Parse(args)
 	if *all {
+		st, err := ctl.Call(ctl.Request{Cmd: "status"}, 5*time.Second)
+		if err != nil && st == nil && onHost() {
+			// No daemon: clean up after a crashed one, if anything is left.
+			return unmountOrphans()
+		}
+		if err != nil {
+			return err
+		}
 		if _, err := ctl.Call(ctl.Request{Cmd: "shutdown"}, 10*time.Second); err != nil {
 			return err
 		}
 		if onHost() {
-			for i := 0; i < 100 && ctl.DaemonRunning(); i++ {
+			// The socket goes away first; wait for the unmount to finish too.
+			c := chroot.New(st.Status.Chroot)
+			for i := 0; i < 300 && (ctl.DaemonRunning() || c.IsMounted()); i++ {
 				time.Sleep(100 * time.Millisecond)
+			}
+			if c.IsMounted() {
+				return fmt.Errorf("chroot %s is still mounted; see %s", c.Name, filepath.Join(paths.LogDir(), "daemon-"+c.Name+".log"))
 			}
 		}
 		return nil
@@ -184,4 +199,22 @@ func cmdDaemon(args []string) error {
 		return errors.New("daemon needs -n")
 	}
 	return daemon.Run(*name)
+}
+
+// unmountOrphans unmounts chroots left mounted with no daemon running.
+func unmountOrphans() error {
+	if err := host.RequireRoot(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, n := range meta.List() {
+		c := chroot.New(n)
+		if c.IsMounted() || chroot.HasMountsUnder(c.Root) {
+			fmt.Printf("No daemon running; unmounting leftover chroot %s\n", n)
+			if err := c.Unmount(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }

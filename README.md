@@ -4,7 +4,7 @@
 
 zwieback is a spiritual successor to [crouton](https://github.com/dnschneid/crouton), which hasn't seen meaningful updates in years. It is not affiliated with crouton or its authors.
 
-> **Status: early.** The install pipeline and the seat/session machinery are tested end to end (x86_64, and aarch64 under emulation). The ChromeOS display handoff (taking the screen from Chrome) **has not been run on real hardware yet**. Expect rough edges and please file issues with your board name (`cat /etc/lsb-release`) and `/usr/local/zwieback/logs/`.
+> **Status: early.** The install pipeline and the seat/session machinery are tested end to end on x86_64 and on aarch64 (under qemu): full Arch/ALARM + Denial installs, plus the real libseat talking to zwieback's fake logind through session start, VT switch-away, switch-back and teardown. The ChromeOS display handoff (taking the screen from Chrome) **has not been run on real hardware yet**. Expect rough edges and please file issues with your board name (`cat /etc/lsb-release`) and `/usr/local/zwieback/logs/`.
 
 ## What's different from crouton
 
@@ -31,6 +31,8 @@ In crosh (Ctrl+Alt+T), type `shell`, then:
 curl -fL -o /tmp/zwieback "https://github.com/kriscrossapplesauce2004/zwieback/releases/latest/download/zwieback-$(uname -m)"
 sudo install -D -m 755 /tmp/zwieback /usr/local/bin/zwieback
 ```
+
+No release yet? Build it on any Linux box with Go 1.24+ (`make all`) and copy `dist/zwieback-x86_64` or `dist/zwieback-aarch64` over.
 
 Then create your Linux environment. This downloads around 1 GB and asks for a username and password. You need the password for `sudo` and Denial's lock screen.
 
@@ -70,7 +72,7 @@ zwieback stop -s 2             # end the session in slot 2
 sudo zwieback stop --all       # end everything, stop the daemon, unmount
 ```
 
-`stop --all` kills every process in the chroot, including `enter` shells.
+`stop --all` kills every process in the chroot, including `enter` shells. If the daemon ever died without cleaning up, `sudo zwieback stop --all` also unmounts leftover chroots.
 
 ### All commands
 
