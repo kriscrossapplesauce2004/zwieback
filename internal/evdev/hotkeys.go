@@ -2,13 +2,10 @@ package evdev
 
 import (
 	"context"
-	"encoding/binary"
 	"log"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -53,21 +50,40 @@ func (c *Combo) Feed(code int, value int32) int {
 	return 0
 }
 
-// event is struct input_event on 64-bit Linux.
-type event struct {
-	Sec, Usec int64
-	Type      uint16
-	Code      uint16
-	Value     int32
+// pollInterval is how often held keys are sampled. A deliberate
+// Ctrl+Alt+Shift+key press lasts far longer than this.
+const pollInterval = 25 * time.Millisecond
+
+// Diff feeds the keys that changed between two key-state samples into the
+// combo, as presses and releases, and returns a slot if one fired.
+func (c *Combo) Diff(prev, cur *KeyBits) int {
+	slot := 0
+	for i := range cur {
+		if prev[i] == cur[i] {
+			continue
+		}
+		for b := 0; b < 8; b++ {
+			k := i*8 + b
+			was, is := prev.Down(k), cur.Down(k)
+			if was == is {
+				continue
+			}
+			v := int32(0)
+			if is {
+				v = 1
+			}
+			if s := c.Feed(k, v); s > 0 {
+				slot = s
+			}
+		}
+	}
+	return slot
 }
 
-const eventSize = int(unsafe.Sizeof(event{}))
-
 // Listen watches every keyboard for Ctrl+Alt+Shift+<top-row N> and calls fn(N).
-// It reads without grabbing, so ChromeOS keeps working normally. While Linux
-// is on screen the keyboards are grabbed by the compositor and we see
-// nothing, which is fine: there the compositor's own Ctrl+Alt+F<N> handling
-// asks our fake logind to switch.
+// It samples which keys are held (EVIOCGKEY) instead of reading events: while
+// Linux is on screen the compositor holds an exclusive grab on the keyboard,
+// so an event reader would hear nothing exactly when the hotkey matters.
 func Listen(ctx context.Context, fn func(slot int), logger *log.Logger) {
 	var mu sync.Mutex
 	open := map[string]bool{}
@@ -105,36 +121,35 @@ func watch(ctx context.Context, path string, fn func(int), logger *log.Logger) {
 	if err != nil {
 		return
 	}
+	defer unix.Close(fd)
 	caps, err := ReadCaps(fd)
 	if err != nil || !caps.HasKey(KeyLeftCtrl) {
-		unix.Close(fd)
 		// Not a keyboard. Park until shutdown so we don't rescan it forever.
 		<-ctx.Done()
 		return
 	}
-	f := os.NewFile(uintptr(fd), path) // pollable: ctx cancel unblocks via Close
-	defer f.Close()
-	go func() { <-ctx.Done(); f.Close() }()
 	if logger != nil {
 		logger.Printf("hotkeys: watching %s", path)
 	}
 	var combo Combo
-	buf := make([]byte, eventSize*64)
+	var prev, cur KeyBits
+	if KeyState(fd, &prev) != nil {
+		return
+	}
+	t := time.NewTicker(pollInterval)
+	defer t.Stop()
 	for {
-		n, err := f.Read(buf)
-		if err != nil {
+		select {
+		case <-ctx.Done():
 			return
+		case <-t.C:
 		}
-		for off := 0; off+eventSize <= n; off += eventSize {
-			typ := binary.LittleEndian.Uint16(buf[off+16:])
-			code := binary.LittleEndian.Uint16(buf[off+18:])
-			val := int32(binary.LittleEndian.Uint32(buf[off+20:]))
-			if typ != EvKey {
-				continue
-			}
-			if slot := combo.Feed(int(code), val); slot > 0 {
-				fn(slot)
-			}
+		if err := KeyState(fd, &cur); err != nil {
+			return // unplugged; the rescan picks it up again if it returns
 		}
+		if slot := combo.Diff(&prev, &cur); slot > 0 {
+			fn(slot)
+		}
+		prev = cur
 	}
 }

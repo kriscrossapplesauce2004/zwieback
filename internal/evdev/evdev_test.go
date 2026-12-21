@@ -61,3 +61,58 @@ func TestComboNeedsAllModifiers(t *testing.T) {
 		t.Fatalf("shift only fired %d", s)
 	}
 }
+
+// Samples as the poller sees them: modifiers in a sloppy order, the slot key
+// tapped, then everything let go one key at a time.
+func TestComboFromKeyStateSamples(t *testing.T) {
+	press := func(b KeyBits, keys ...int) KeyBits {
+		for _, k := range keys {
+			b[k/8] |= 1 << (k % 8)
+		}
+		return b
+	}
+	release := func(b KeyBits, keys ...int) KeyBits {
+		for _, k := range keys {
+			b[k/8] &^= 1 << (k % 8)
+		}
+		return b
+	}
+	var s [8]KeyBits
+	s[1] = press(s[0], KeyLeftAlt)
+	s[2] = press(s[1], KeyRightCtrl, KeyLeftShift) // two changes in one sample
+	s[3] = press(s[2], KeyF1)
+	s[4] = release(s[3], KeyF1)
+	s[5] = release(s[4], KeyLeftAlt, KeyRightCtrl)
+	s[6] = release(s[5], KeyLeftShift)
+	s[7] = s[6]
+	var c Combo
+	for i := 1; i < len(s); i++ {
+		got := c.Diff(&s[i-1], &s[i])
+		want := 0
+		if i == 6 {
+			want = 1
+		}
+		if got != want {
+			t.Fatalf("sample %d: slot %d, want %d", i, got, want)
+		}
+	}
+	// Ctrl+Alt+F1 without Shift does nothing (that one belongs to the compositor).
+	var n [5]KeyBits
+	n[1] = press(n[0], KeyLeftCtrl, KeyLeftAlt)
+	n[2] = press(n[1], KeyF1)
+	n[3] = release(n[2], KeyF1)
+	n[4] = release(n[3], KeyLeftCtrl, KeyLeftAlt)
+	var c2 Combo
+	for i := 1; i < len(n); i++ {
+		if got := c2.Diff(&n[i-1], &n[i]); got != 0 {
+			t.Fatalf("no-shift sample %d fired slot %d", i, got)
+		}
+	}
+}
+
+func TestEviocgkeyNumber(t *testing.T) {
+	var b KeyBits
+	if got, want := ioc(2, 'E', 0x18, uintptr(len(b))), uintptr(0x80604518); got != want {
+		t.Fatalf("EVIOCGKEY(%d) = %#x, want %#x", len(b), got, want)
+	}
+}

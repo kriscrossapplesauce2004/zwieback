@@ -55,6 +55,20 @@ var (
 
 func eviocgbit(ev, size uintptr) uintptr { return ioc(2, 'E', 0x20+ev, size) }
 
+// KeyBits is a bitmap of every key code, as EVIOCGKEY fills it.
+type KeyBits [maxKey/8 + 1]byte
+
+// Down reports whether key code k is held.
+func (b *KeyBits) Down(k int) bool { return bit(b[:], k) }
+
+// KeyState reads which keys are held on the device behind fd. The kernel
+// tracks this per device, not per reader, so it stays accurate while another
+// process (the compositor) holds an exclusive EVIOCGRAB, and it takes no
+// events away from anyone.
+func KeyState(fd int, b *KeyBits) error {
+	return ioctlPtr(fd, ioc(2, 'E', 0x18, uintptr(len(b))), unsafe.Pointer(&b[0]))
+}
+
 func ioctlPtr(fd int, req uintptr, p unsafe.Pointer) error {
 	_, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), req, uintptr(p))
 	if e != 0 {
