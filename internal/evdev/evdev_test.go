@@ -11,25 +11,53 @@ func TestSlotForKey(t *testing.T) {
 	}
 }
 
-func TestCombo(t *testing.T) {
+func press(c *Combo, codes ...int) int {
+	r := 0
+	for _, k := range codes {
+		if s := c.Feed(k, 1); s != 0 {
+			r = s
+		}
+	}
+	return r
+}
+
+func release(c *Combo, codes ...int) int {
+	r := 0
+	for _, k := range codes {
+		if s := c.Feed(k, 0); s != 0 {
+			r = s
+		}
+	}
+	return r
+}
+
+func TestComboFiresOnlyAfterRelease(t *testing.T) {
 	var c Combo
-	if c.Feed(KeyForward, 1) != 0 {
-		t.Fatal("no modifiers should not switch")
+	if s := press(&c, KeyLeftCtrl, KeyRightAlt, KeyLeftShift, KeyForward); s != 0 {
+		t.Fatalf("fired while keys still down: %d", s)
 	}
-	c.Feed(KeyLeftCtrl, 1)
-	c.Feed(KeyRightAlt, 1)
-	if c.Feed(KeyForward, 1) != 0 {
-		t.Fatal("ctrl+alt without shift must not switch (ChromeOS owns that)")
+	if s := c.Feed(KeyForward, 2); s != 0 {
+		t.Fatal("autorepeat fired")
 	}
-	c.Feed(KeyLeftShift, 1)
-	if got := c.Feed(KeyForward, 1); got != 2 {
-		t.Fatalf("ctrl+alt+shift+forward = %d, want 2", got)
+	if s := release(&c, KeyForward, KeyLeftShift, KeyRightAlt); s != 0 {
+		t.Fatalf("fired with ctrl still down: %d", s)
 	}
-	if got := c.Feed(KeyForward, 2); got != 0 {
-		t.Fatal("autorepeat must not re-trigger")
+	if s := release(&c, KeyLeftCtrl); s != 2 {
+		t.Fatalf("expected slot 2 after full release, got %d", s)
 	}
-	c.Feed(KeyLeftShift, 0)
-	if c.Feed(KeyBack, 1) != 0 {
-		t.Fatal("released shift must not switch")
+	if s := press(&c, KeyA); s != 0 || release(&c, KeyA) != 0 {
+		t.Fatal("combo fired twice")
+	}
+}
+
+func TestComboNeedsAllModifiers(t *testing.T) {
+	var c Combo
+	press(&c, KeyLeftCtrl, KeyLeftAlt, KeyForward) // no shift: ChromeOS's own shortcut
+	if s := release(&c, KeyForward, KeyLeftAlt, KeyLeftCtrl); s != 0 {
+		t.Fatalf("ctrl+alt without shift fired %d", s)
+	}
+	press(&c, KeyLeftShift, KeyF1+2)
+	if s := release(&c, KeyF1+2, KeyLeftShift); s != 0 {
+		t.Fatalf("shift only fired %d", s)
 	}
 }

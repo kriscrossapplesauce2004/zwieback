@@ -13,29 +13,41 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Combo tracks Ctrl+Alt+Shift state and reports slot hotkeys.
-type Combo struct{ ctrl, alt, shift [2]bool }
+// Combo tracks Ctrl+Alt+Shift+<top-row> presses. A recognised combo only
+// fires once every key has been released: if we switched while keys were
+// still down, the new owner would grab the keyboard and ChromeOS would never
+// see the key-ups, leaving Ctrl/Alt/Shift stuck when you come back.
+type Combo struct {
+	down    map[int]bool
+	pending int
+}
 
-// Feed processes one key event and returns a slot if it completes a
-// Ctrl+Alt+Shift+<top-row> press.
+func (c *Combo) mods() (ctrl, alt, shift bool) {
+	return c.down[KeyLeftCtrl] || c.down[KeyRightCtrl],
+		c.down[KeyLeftAlt] || c.down[KeyRightAlt],
+		c.down[KeyLeftShift] || c.down[KeyRightShift]
+}
+
+// Feed processes one key event (value 1 = press, 0 = release, 2 = repeat)
+// and returns the slot to switch to once a combo is complete and released.
 func (c *Combo) Feed(code int, value int32) int {
-	down := value != 0
-	switch code {
-	case KeyLeftCtrl:
-		c.ctrl[0] = down
-	case KeyRightCtrl:
-		c.ctrl[1] = down
-	case KeyLeftAlt:
-		c.alt[0] = down
-	case KeyRightAlt:
-		c.alt[1] = down
-	case KeyLeftShift:
-		c.shift[0] = down
-	case KeyRightShift:
-		c.shift[1] = down
-	default:
-		if value == 1 && (c.ctrl[0] || c.ctrl[1]) && (c.alt[0] || c.alt[1]) && (c.shift[0] || c.shift[1]) {
-			return SlotForKey(code)
+	if c.down == nil {
+		c.down = map[int]bool{}
+	}
+	switch value {
+	case 1:
+		c.down[code] = true
+		if ctrl, alt, shift := c.mods(); ctrl && alt && shift {
+			if slot := SlotForKey(code); slot > 0 {
+				c.pending = slot
+			}
+		}
+	case 0:
+		delete(c.down, code)
+		if c.pending > 0 && len(c.down) == 0 {
+			slot := c.pending
+			c.pending = 0
+			return slot
 		}
 	}
 	return 0
