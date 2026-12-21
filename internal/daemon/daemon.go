@@ -1,0 +1,401 @@
+// Package daemon is the long-running zwieback process: it keeps the chroot
+// mounted, runs the chroot's D-Bus system bus and our fake logind, owns the
+// fake VTs, listens for hotkeys and serves the control socket.
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/chromeos"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/chroot"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/ctl"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/distro"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/evdev"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/gpu"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/host"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/logind"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/meta"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/paths"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/vt"
+	"golang.org/x/sys/unix"
+)
+
+type daemon struct {
+	c        *chroot.Chroot
+	meta     *meta.Meta
+	user     *chroot.User
+	log      *log.Logger
+	vt       *vt.Manager
+	gpu      gpu.Info
+	shutdown chan struct{}
+	helpers  []*exec.Cmd
+}
+
+// Run runs the daemon for chroot name until stopped.
+func Run(name string) (err error) {
+	logger := log.New(os.Stdout, "", log.LstdFlags|log.Lmicroseconds)
+	if err := host.RequireRoot(); err != nil {
+		return err
+	}
+	if ctl.DaemonRunning() {
+		return errors.New("a zwieback daemon is already running")
+	}
+	m, err := meta.Load(name)
+	if err != nil {
+		return fmt.Errorf("no chroot %q", name)
+	}
+	d := &daemon{c: chroot.New(name), meta: m, log: logger, shutdown: make(chan struct{})}
+	logger.Printf("zwieback daemon starting for %s (%s/%s) on %s", name, m.Distro, m.Arch, describeHost())
+
+	if err := d.c.Mount(); err != nil {
+		return err
+	}
+	defer func() {
+		logger.Printf("unmounting %s", name)
+		if uerr := d.c.Unmount(); uerr != nil {
+			logger.Printf("unmount: %v", uerr)
+		}
+	}()
+	if d.user, err = d.c.LookupUser(m.User); err != nil {
+		return err
+	}
+	if err := installSelf(d.c); err != nil {
+		logger.Printf("could not copy zwieback into the chroot: %v", err)
+	}
+	d.gpu = gpu.Detect()
+	logger.Printf("gpu: %s", d.gpu)
+	if m.Desktop {
+		if err := gpu.WriteDenialConf(d.c.Root, d.gpu); err != nil {
+			logger.Printf("gpu: writing session.conf: %v", err)
+		}
+	}
+
+	conn, busDone, err := d.startBus()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	lg, err := logind.New(conn, d.c.Root, logger)
+	if err != nil {
+		return err
+	}
+	lg.AllowAnyDevice = os.Getenv("ZWIEBACK_TEST_ANY_DEVICE") == "1"
+	d.startHelpers()
+
+	cros := chromeos.Connect(logger)
+	d.vt = vt.New(lg, cros, logger)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go evdev.Listen(ctx, func(slot int) {
+		logger.Printf("hotkey: slot %d", slot)
+		if err := d.vt.Switch(slot); err != nil {
+			logger.Printf("hotkey: %v", err)
+		}
+	}, logger)
+
+	ln, err := d.listen()
+	if err != nil {
+		return err
+	}
+	defer os.Remove(paths.Socket)
+	go d.serve(ln)
+	logger.Printf("ready; control socket %s", paths.Socket)
+
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	select {
+	case s := <-sigs:
+		logger.Printf("got %v; shutting down", s)
+	case <-d.shutdown:
+		logger.Printf("shutdown requested")
+	case <-busDone:
+		logger.Printf("chroot dbus-daemon died; shutting down")
+	}
+	ln.Close()
+	d.vt.StopAll(5 * time.Second)
+	cancel()
+	for _, h := range d.helpers {
+		if h.Process != nil {
+			_ = h.Process.Signal(syscall.SIGTERM)
+		}
+	}
+	return nil
+}
+
+func describeHost() string {
+	if b := host.Board(); b != "" {
+		return "ChromeOS board " + b
+	}
+	return "non-ChromeOS host"
+}
+
+// installSelf copies this binary into the chroot so `zwieback switch` etc.
+// work from a Linux terminal.
+func installSelf(c *chroot.Chroot) error {
+	self, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return err
+	}
+	defer self.Close()
+	dst := filepath.Join(c.Root, "usr/local/bin/zwieback")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".new"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, self); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// startBus runs the chroot's own dbus-daemon --system and connects to it.
+func (d *daemon) startBus() (*dbus.Conn, <-chan struct{}, error) {
+	sock := filepath.Join(d.c.Root, "run/dbus/system_bus_socket")
+	_ = os.Remove(sock)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		return nil, nil, err
+	}
+	cmd, err := d.c.Command(nil, []string{"dbus-daemon", "--system", "--nofork", "--nopidfile", "--nosyslog"}, d.c.UserEnv(chroot.RootUser()))
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stdout
+	cmd.SysProcAttr.Setsid = true
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("start dbus-daemon: %w", err)
+	}
+	d.helpers = append(d.helpers, cmd)
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		select {
+		case <-done:
+			return nil, nil, errors.New("dbus-daemon exited during startup (see log)")
+		default:
+		}
+		if time.Now().After(deadline) {
+			return nil, nil, errors.New("dbus-daemon did not create its socket")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	conn, err := dbus.Connect("unix:path=" + sock)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to chroot bus: %w", err)
+	}
+	d.log.Printf("chroot system bus up (pid %d)", cmd.Process.Pid)
+	return conn, done, nil
+}
+
+// startHelpers runs system services that D-Bus would normally activate
+// through systemd. Arch's dbus-daemon no longer ships the setuid activation
+// helper, so we start what desktops actually need by hand.
+func (d *daemon) startHelpers() {
+	for _, argv := range [][]string{
+		{"/usr/lib/polkit-1/polkitd", "--no-debug"},
+	} {
+		if _, err := os.Stat(d.c.Path(argv[0])); err != nil {
+			continue
+		}
+		cmd, err := d.c.Command(nil, argv, d.c.UserEnv(chroot.RootUser()))
+		if err != nil {
+			continue
+		}
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stdout
+		cmd.SysProcAttr.Setsid = true
+		if err := cmd.Start(); err != nil {
+			d.log.Printf("start %s: %v", argv[0], err)
+			continue
+		}
+		go cmd.Wait()
+		d.helpers = append(d.helpers, cmd)
+		d.log.Printf("started %s (pid %d)", filepath.Base(argv[0]), cmd.Process.Pid)
+	}
+}
+
+// launch starts a Wayland session for slot as the chroot user.
+func (d *daemon) launch(argv []string) vt.Launch {
+	return func(slot int, s *logind.Session) (*exec.Cmd, error) {
+		u := d.user
+		rt, err := d.c.EnsureRuntimeDir(u)
+		if err != nil {
+			return nil, err
+		}
+		env := d.c.UserEnv(u)
+		env = append(env,
+			"XDG_RUNTIME_DIR="+rt,
+			"XDG_SESSION_ID="+s.ID,
+			"XDG_SEAT=seat0",
+			"XDG_VTNR="+strconv.Itoa(slot),
+			"XDG_SESSION_TYPE=wayland",
+			"XDG_SESSION_CLASS=user",
+			"LIBSEAT_BACKEND=logind",
+		)
+		full := argv
+		if _, err := d.c.LookPath("dbus-run-session"); err == nil {
+			full = append([]string{"dbus-run-session", "--"}, argv...)
+		}
+		cmd, err := d.c.Command(u, full, env)
+		if err != nil {
+			return nil, err
+		}
+		cmd.SysProcAttr.Setsid = true
+		if err := os.MkdirAll(paths.LogDir(), 0o755); err != nil {
+			return nil, err
+		}
+		lf, err := os.Create(filepath.Join(paths.LogDir(), fmt.Sprintf("%s-slot%d.log", d.c.Name, slot)))
+		if err != nil {
+			return nil, err
+		}
+		defer lf.Close()
+		cmd.Stdout, cmd.Stderr = lf, lf
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		return cmd, nil
+	}
+}
+
+func (d *daemon) listen() (net.Listener, error) {
+	if err := os.MkdirAll(paths.CtlDir, 0o755); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(paths.Socket)
+	ln, err := net.Listen("unix", paths.Socket)
+	if err != nil {
+		return nil, err
+	}
+	// Reachable from inside the chroot; serve() checks who's calling.
+	if err := os.Chmod(paths.Socket, 0o666); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+func (d *daemon) serve(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go d.handle(c.(*net.UnixConn))
+	}
+}
+
+func peerUID(c *net.UnixConn) (uint32, error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var cred *unix.Ucred
+	var cerr error
+	err = raw.Control(func(fd uintptr) {
+		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	})
+	if err != nil {
+		return 0, err
+	}
+	if cerr != nil {
+		return 0, cerr
+	}
+	return cred.Uid, nil
+}
+
+func (d *daemon) handle(c *net.UnixConn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(60 * time.Second))
+	enc := json.NewEncoder(c)
+	reply := func(r ctl.Response) { _ = enc.Encode(r) }
+	fail := func(err error) { reply(ctl.Response{Error: err.Error()}) }
+
+	uid, err := peerUID(c)
+	if err != nil {
+		fail(err)
+		return
+	}
+	// Root, or the chroot's own user (from a terminal inside Linux).
+	if uid != 0 && uid != d.user.UID {
+		fail(fmt.Errorf("uid %d may not control zwieback", uid))
+		return
+	}
+	var req ctl.Request
+	if err := json.NewDecoder(c).Decode(&req); err != nil {
+		fail(err)
+		return
+	}
+	switch req.Cmd {
+	case "status":
+		reply(ctl.Response{OK: true, Status: &ctl.Status{
+			Chroot: d.c.Name, Active: d.vt.Active(), Slots: d.vt.Slots(), GPU: d.gpu.String(), Host: describeHost(),
+		}})
+	case "switch":
+		if err := d.vt.Switch(req.Slot); err != nil {
+			fail(err)
+			return
+		}
+		reply(ctl.Response{OK: true, Slot: req.Slot})
+	case "start":
+		argv := req.Argv
+		if len(argv) == 0 {
+			dist, err := distro.Get(d.meta.Distro)
+			if err != nil {
+				fail(err)
+				return
+			}
+			argv = dist.DefaultSession()
+		}
+		if req.User != "" && req.User != d.user.Name {
+			fail(fmt.Errorf("sessions run as %s", d.user.Name))
+			return
+		}
+		slot, err := d.vt.Start(req.Slot, d.user.UID, d.user.Name, argv, req.Switch, d.launch(argv))
+		if err != nil {
+			fail(err)
+			return
+		}
+		reply(ctl.Response{OK: true, Slot: slot})
+	case "stop":
+		if err := d.vt.Stop(req.Slot, 5*time.Second); err != nil {
+			fail(err)
+			return
+		}
+		reply(ctl.Response{OK: true})
+	case "shutdown":
+		reply(ctl.Response{OK: true})
+		select {
+		case <-d.shutdown:
+		default:
+			close(d.shutdown)
+		}
+	default:
+		fail(fmt.Errorf("unknown command %q", req.Cmd))
+	}
+}

@@ -1,1 +1,138 @@
 # zwieback
+
+*Twice-baked crouton.* Arch Linux on a ChromeOS developer-mode Chromebook, running a real Wayland desktop ([Denial](https://github.com/denialwm/denial)) full screen on its own "virtual terminal", with hotkeys to flip between it and ChromeOS.
+
+zwieback is a spiritual successor to [crouton](https://github.com/dnschneid/crouton), which hasn't seen meaningful updates in years. It is not affiliated with crouton or its authors.
+
+> **Status: early.** The install pipeline and the seat/session machinery are tested end to end (x86_64, and aarch64 under emulation). The ChromeOS display handoff (taking the screen from Chrome) **has not been run on real hardware yet**. Expect rough edges and please file issues with your board name (`cat /etc/lsb-release`) and `/usr/local/zwieback/logs/`.
+
+## What's different from crouton
+
+| | crouton | zwieback |
+|---|---|---|
+| Implementation | a pile of shell scripts | one static Go binary, no dependencies |
+| Root filesystem | debootstrap | official signed/verified tarballs (Arch, Arch Linux ARM) |
+| Graphics | X11 via an `LD_PRELOAD` VT hack, or xiwi (dead) | native Wayland compositor on KMS |
+| Seat management | fake VT ioctls | a small fake **systemd-logind** on the chroot's own D-Bus, so any libseat/logind compositor just works |
+| Sessions | one X server | up to 9 Linux sessions in "slots", each its own fake VT |
+| Distros | Debian/Ubuntu | Arch now; distro support is a plugin interface |
+
+## Requirements
+
+- A Chromebook in **developer mode**.
+- x86_64 (Intel/AMD) or aarch64 (MediaTek, Qualcomm) CPU.
+- Around 6 GB free on the stateful partition for Arch + Denial.
+
+## Install
+
+In crosh (Ctrl+Alt+T), type `shell`, then:
+
+```sh
+curl -fL -o /tmp/zwieback "https://github.com/kriscrossapplesauce2004/zwieback/releases/latest/download/zwieback-$(uname -m)"
+sudo install -D -m 755 /tmp/zwieback /usr/local/bin/zwieback
+```
+
+Then create your Linux environment. This downloads around 1 GB and asks for a username and password. You need the password for `sudo` and Denial's lock screen.
+
+```sh
+sudo zwieback create
+```
+
+## Use
+
+```sh
+sudo zwieback start            # start Denial in slot 2 and switch to it
+sudo zwieback enter            # a shell in the chroot (no GUI needed)
+zwieback status                # what's running where
+```
+
+### Switching: fake VTs
+
+Slot 1 is ChromeOS. Slots 2–10 are Linux sessions.
+
+| From | Do | Goes to |
+|---|---|---|
+| ChromeOS | **Ctrl+Alt+Shift+Back** / **Forward** / **Refresh** … | slot 1 / 2 / 3 … (top-row key N = slot N) |
+| Linux | **Ctrl+Alt+F1** / **F2** … (handled by the compositor, as on any Linux) | slot 1 / 2 … |
+| anywhere | `zwieback switch N` (works from a terminal inside Linux too) | slot N |
+
+To start another Wayland session in its own slot, run it as a command:
+
+```sh
+sudo zwieback enter -u root -- pacman -S sway
+sudo zwieback start -s 3 -- sway
+```
+
+### Stopping
+
+```sh
+zwieback stop -s 2             # end the session in slot 2
+sudo zwieback stop --all       # end everything, stop the daemon, unmount
+```
+
+`stop --all` kills every process in the chroot, including `enter` shells.
+
+### All commands
+
+```
+create   [-n name] [-u user] [--no-desktop]   install Arch Linux (ARM) + Denial
+enter    [-n name] [-u user] [-- cmd...]      shell (or command) in a chroot
+list                                          list chroots
+delete   -n name                              delete a chroot
+start    [-n name] [-s slot] [-- cmd...]      start a Wayland session (default: Denial)
+switch   slot                                 switch to a slot (1 = ChromeOS)
+stop     [-s slot | --all]                    stop a session, or everything
+status                                        show sessions
+```
+
+`-n` can be left out when you only have one chroot.
+
+## How it works
+
+```
+ ChromeOS                                 chroot (/usr/local/zwieback/chroots/NAME)
+ ───────                                  ─────────────────────────────────────────
+ Chrome ◄─ DisplayService D-Bus ─┐        dbus-daemon --system  (private /run)
+ powerd ◄─ HandleUserActivity ───┤          ▲
+ /dev/input/* (hotkeys) ─────────┤          │ org.freedesktop.login1
+                                 │          │
+                           zwieback daemon ─┘◄──── libseat ◄── Denial / sway / …
+                           (fake logind + fake VTs)
+```
+
+- **Mounts.** The rootfs is bind-mounted with `dev,exec,suid`, whitelisted with the ChromiumOS LSM (symlinks and fifos are otherwise blocked on the stateful partition), and gets `/dev`, `/proc`, `/sys` (with SELinux masked) and ChromeOS's udev database. `/run` and `/tmp` are private, so the chroot runs its own system bus without touching ChromeOS's.
+- **Fake logind.** libseat's logind backend needs only a handful of calls (`TakeControl`, `TakeDevice`, `PauseDevice`/`PauseDeviceComplete`, the `Active` property, `Seat.SwitchTo`) plus the `/run/systemd/sessions/*` files that libsystemd reads directly. The zwieback daemon provides exactly those. It keeps its own reference to every DRM and input fd it hands out, so it can drop DRM master and revoke input when switching away.
+- **Switching** to Linux asks Chrome to release the display (`org.chromium.DisplayService.ReleaseOwnership`, the call crouton's freon shim used), gives the session DRM master, and exclusively grabs keyboards, mice and touchpads so ChromeOS stops reacting to your typing. The lid switch and power button are never grabbed, so closing the lid still suspends. Switching back revokes everything and asks Chrome to take the display again.
+- **Power.** While Linux is on screen, Chrome sees no input, so the daemon pings powerd every 30 seconds to keep the screen from dimming and suspending.
+- **GPU.** ARM Chromebooks often have separate display and GPU DRM devices. The daemon detects them and writes `/etc/denial/session.conf`. If there's no GPU Mesa can drive, it falls back to software rendering (see below). Delete the first line of that file to take it over yourself.
+
+## Known issues / caveats
+
+- **Untested on real hardware.** Most likely to break: Chrome's `DisplayService` behaviour on current ChromeOS, and suspend/resume while Linux is on screen. If the screen gets stuck, `zwieback switch 1` from SSH or a Linux terminal, or `sudo zwieback stop --all`.
+- **Ctrl+Alt+F1 inside Linux** relies on your keyboard's top row sending F-keys (newer "Vivaldi" keyboards do). Older keyboards send Back/Forward media keys, which compositors don't treat as VT switches. Use `zwieback switch 1` from a terminal, or bind a key in your compositor to run it.
+- **Some ARM Chromebooks ship a GPU driver Mesa can't use** (ARM's proprietary Mali `kbase` driver instead of panfrost/panthor). There Denial falls back to CPU rendering: it works, but it's slow, so turn the glass/blur effects down. `zwieback status` shows what was detected.
+- **No systemd.** Services that only start through systemd don't run. Arch's polkit now relies on systemd socket activation for its auth helper, so graphical password prompts may not work. `sudo` in a terminal does.
+- **No audio, clipboard sharing or Downloads folder yet.** v1 is deliberately basic.
+- Networks with TLS inspection (schools, offices): set `ZWIEBACK_EXTRA_CA=/path/to/ca.crt` for `create`. Proxy variables (`https_proxy`, …) are passed through.
+
+## Files
+
+| Path | What |
+|---|---|
+| `/usr/local/zwieback/chroots/NAME` | the chroot's root filesystem |
+| `/usr/local/zwieback/logs/` | daemon and per-slot session logs |
+| `/usr/local/zwieback/cache/` | downloaded rootfs tarballs (safe to delete) |
+| `/run/zwieback/` | runtime state and control socket |
+
+## Building
+
+```sh
+make test   # go vet + unit tests
+make all    # dist/zwieback-x86_64, dist/zwieback-aarch64 (static, CGO off)
+```
+
+Distro plugins live in `internal/distro`: implement `Distro` (fetch and verify a rootfs, configure it, name a default session) and `Register` it.
+
+## Credits
+
+crouton (David Schneider and contributors) for years of hard-won ChromeOS knowledge: the LSM whitelist, the SELinux mask, the DisplayService handoff and the powerd keepalive all come from there. Denial is by Doctor Logix.
