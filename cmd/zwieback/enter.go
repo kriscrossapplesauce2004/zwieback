@@ -82,9 +82,13 @@ func cmdEnter(args []string) error {
 		cmd.Dir = "/root"
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	signal.Ignore(os.Interrupt, syscall.SIGQUIT, syscall.SIGTSTP)
+	// Catch (don't Ignore) terminal signals so they don't kill us. Ignored
+	// signals survive exec, so Ctrl+C would stop working in the shell too;
+	// caught ones are reset to default in the child.
+	sigs := make(chan os.Signal, 8)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGQUIT, syscall.SIGTSTP)
 	runErr := cmd.Run()
-	signal.Reset()
+	signal.Stop(sigs)
 
 	// Leave mounts up if the daemon (or another shell) still uses them.
 	if !ctl.DaemonRunning() && len(c.Processes()) == 0 {

@@ -90,6 +90,18 @@ func (archLinux) Fetch(ctx context.Context, arch, cacheDir string, log io.Writer
 	return nil, fmt.Errorf("arch: unsupported architecture %s", arch)
 }
 
+// pacman runs pacman. pacman 7 downloads as an unprivileged sandbox user;
+// if the kernel or an emulator refuses that switch, retry without the
+// sandbox (package signatures are still checked either way).
+func pacman(c *chroot.Chroot, log io.Writer, args ...string) error {
+	out, err := c.RunCapture(append([]string{"pacman"}, args...)...)
+	if err != nil && strings.Contains(out, "switching to sandbox user") {
+		fmt.Fprintln(log, "==> pacman's download sandbox doesn't work on this kernel; retrying with --disable-sandbox")
+		return c.Run(append([]string{"pacman", "--disable-sandbox"}, args...)...)
+	}
+	return err
+}
+
 func editFile(path string, fn func(string) string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -156,7 +168,7 @@ func (a archLinux) Configure(ctx context.Context, c *chroot.Chroot, o Options) e
 	}
 
 	step("Updating the system")
-	if err := c.Run("pacman", "-Syu", "--noconfirm", "--needed", "base", "sudo"); err != nil {
+	if err := pacman(c, log, "-Syu", "--noconfirm", "--needed", "base", "sudo"); err != nil {
 		return err
 	}
 
@@ -246,7 +258,7 @@ func (archLinux) installDenial(ctx context.Context, c *chroot.Chroot, o Options)
 	}); err != nil {
 		return err
 	}
-	if err := c.Run("pacman", "-Sy"); err != nil {
+	if err := pacman(c, o.Log, "-Sy"); err != nil {
 		return err
 	}
 
@@ -266,6 +278,5 @@ func (archLinux) installDenial(ctx context.Context, c *chroot.Chroot, o Options)
 			pkgs = append(pkgs, p)
 		}
 	}
-	args := append([]string{"pacman", "-S", "--noconfirm", "--needed"}, pkgs...)
-	return c.Run(args...)
+	return pacman(c, o.Log, append([]string{"-S", "--noconfirm", "--needed"}, pkgs...)...)
 }

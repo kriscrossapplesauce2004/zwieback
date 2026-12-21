@@ -10,6 +10,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -558,6 +559,39 @@ func (c *Chroot) Run(argv ...string) error {
 	}
 	return nil
 }
+
+// RunCapture is Run that also returns the tail of the combined output, for
+// callers that need to react to specific failures.
+func (c *Chroot) RunCapture(argv ...string) (string, error) {
+	r := RootUser()
+	cmd, err := c.Command(nil, argv, c.UserEnv(r))
+	if err != nil {
+		return "", err
+	}
+	cmd.Dir = "/"
+	t := &tailBuf{max: 64 << 10}
+	cmd.Stdout = io.MultiWriter(os.Stdout, t)
+	cmd.Stderr = io.MultiWriter(os.Stderr, t)
+	if err := cmd.Run(); err != nil {
+		return t.String(), fmt.Errorf("[%s] %s: %w", c.Name, strings.Join(argv, " "), err)
+	}
+	return t.String(), nil
+}
+
+type tailBuf struct {
+	b   []byte
+	max int
+}
+
+func (t *tailBuf) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = t.b[len(t.b)-t.max:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuf) String() string { return string(t.b) }
 
 // RunInput is Run with stdin fed from input and output suppressed.
 func (c *Chroot) RunInput(input string, argv ...string) error {
