@@ -285,6 +285,17 @@ func (c *Chroot) Mount() error {
 	if err := c.tmpfs("/tmp", "mode=1777", unix.MS_NOSUID|unix.MS_NODEV); err != nil {
 		return err
 	}
+	// systemd-tmpfiles normally makes these at boot. Xwayland can't start
+	// without .X11-unix ("Could not find a free socket for the XServer").
+	for _, d := range []string{"/tmp/.X11-unix", "/tmp/.ICE-unix"} {
+		t := filepath.Join(c.Root, d)
+		if err := os.Mkdir(t, 0o755); err != nil && !os.IsExist(err) {
+			return err
+		}
+		if err := os.Chmod(t, 0o777|os.ModeSticky); err != nil {
+			return err
+		}
+	}
 	return c.syncResolvConf()
 }
 

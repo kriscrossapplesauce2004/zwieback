@@ -344,7 +344,9 @@ func (d *daemon) applyPlugins(rt string, sessionPid int) {
 		if fi, err := os.Stat(sock); err == nil && fi.Mode()&os.ModeSocket != 0 {
 			break
 		}
-		if time.Now().After(deadline) || syscall.Kill(sessionPid, 0) != nil {
+		// Only ESRCH means gone: on ChromeOS, SELinux can refuse even
+		// signal 0 to a session we started.
+		if time.Now().After(deadline) || syscall.Kill(sessionPid, 0) == syscall.ESRCH {
 			d.log.Printf("plugins: Denial never came up; will try at the next login")
 			return
 		}

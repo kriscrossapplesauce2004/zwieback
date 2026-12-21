@@ -135,7 +135,15 @@ func (m *Manager) openDevice(major, minor uint32) (*device, error) {
 func (d *device) resume() error {
 	switch d.kind {
 	case kindDRM:
-		return ioctl(d.fd, drmIoctlSetMaster)
+		// Chrome (or frecon) lets go of the display asynchronously after
+		// ReleaseOwnership, so the first try can land while it's still
+		// master. Give it a moment.
+		var err error
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if err = ioctl(d.fd, drmIoctlSetMaster); err != unix.EBUSY || time.Now().After(deadline) {
+				return err
+			}
+		}
 	case kindEvdev:
 		if d.revoked {
 			// A revoked fd is dead for good; hand out a fresh one.
