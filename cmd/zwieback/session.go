@@ -34,10 +34,33 @@ func onHost() bool {
 // ensureDaemon starts the daemon for name if none is running.
 func ensureDaemon(name string) error {
 	if resp, err := ctl.Call(ctl.Request{Cmd: "status"}, 3*time.Second); err == nil {
-		if resp.Status.Chroot != name {
-			return fmt.Errorf("the daemon is running chroot %q; stop it first (sudo zwieback stop --all)", resp.Status.Chroot)
+		st := resp.Status
+		if st.Chroot != name {
+			return fmt.Errorf("the daemon is running chroot %q; stop it first (sudo zwieback stop --all)", st.Chroot)
 		}
-		return nil
+		if st.Version == ctl.Version {
+			return nil
+		}
+		old := st.Version
+		if old == "" {
+			old = "an older version"
+		}
+		if len(st.Slots) > 0 || !onHost() {
+			fmt.Fprintf(os.Stderr, "warning: the running daemon is %s, this is %s; fixes won't apply until `sudo zwieback stop --all`\n", old, ctl.Version)
+			return nil
+		}
+		// Idle daemon from before an update: swap it for this binary.
+		fmt.Fprintf(os.Stderr, "Restarting the daemon (%s -> %s)...\n", old, ctl.Version)
+		if _, err := ctl.Call(ctl.Request{Cmd: "shutdown"}, 10*time.Second); err != nil {
+			return err
+		}
+		c := chroot.New(name)
+		for i := 0; i < 300 && (ctl.DaemonRunning() || c.IsMounted()); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if ctl.DaemonRunning() || c.IsMounted() {
+			return errors.New("the old daemon didn't shut down; try sudo zwieback stop --all")
+		}
 	}
 	if !onHost() {
 		return errors.New("zwieback daemon not running; start it from ChromeOS: sudo zwieback start")

@@ -171,6 +171,10 @@ func installSelf(c *chroot.Chroot) error {
 		f.Close()
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -473,7 +477,7 @@ func (d *daemon) handle(c *net.UnixConn) {
 	switch req.Cmd {
 	case "status":
 		reply(ctl.Response{OK: true, Status: &ctl.Status{
-			Chroot: d.c.Name, Active: d.vt.Active(), Slots: d.vt.Slots(), GPU: d.gpu.String(), Host: describeHost(),
+			Version: ctl.Version, Chroot: d.c.Name, Active: d.vt.Active(), Slots: d.vt.Slots(), GPU: d.gpu.String(), Host: describeHost(),
 		}})
 	case "switch":
 		if err := d.vt.Switch(req.Slot); err != nil {

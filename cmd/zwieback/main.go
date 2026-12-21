@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/kriscrossapplesauce2004/zwieback/internal/ctl"
 	"os"
 )
 
@@ -50,6 +51,7 @@ func main() {
 			return nil
 		},
 	}
+	ctl.Version = version
 	fn, ok := cmds[os.Args[1]]
 	if !ok {
 		if os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {

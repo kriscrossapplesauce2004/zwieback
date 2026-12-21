@@ -43,7 +43,29 @@ func (m *Meta) Save() error {
 		return err
 	}
 	b, _ := json.MarshalIndent(m, "", "  ")
-	return os.WriteFile(paths.Meta(m.Name), append(b, '\n'), 0o644)
+	// Write, flush and rename, so a hard reboot can't leave a 0-byte file.
+	dst := paths.Meta(m.Name)
+	f, err := os.CreateTemp(paths.MetaDir(), ".meta-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Chmod(0o644); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), dst)
 }
 
 // List returns all chroot names with metadata.

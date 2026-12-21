@@ -30,12 +30,17 @@ type Response struct {
 }
 
 // Status describes the daemon's state.
+// Version is this binary's version, set by main. The daemon reports it so a
+// newer CLI can tell when the running daemon is stale.
+var Version = "dev"
+
 type Status struct {
-	Chroot string     `json:"chroot"`
-	Active int        `json:"active"`
-	Slots  []SlotInfo `json:"slots"`
-	GPU    string     `json:"gpu"`
-	Host   string     `json:"host"`
+	Version string     `json:"version,omitempty"`
+	Chroot  string     `json:"chroot"`
+	Active  int        `json:"active"`
+	Slots   []SlotInfo `json:"slots"`
+	GPU     string     `json:"gpu"`
+	Host    string     `json:"host"`
 }
 
 // SlotInfo describes one running session.

@@ -37,8 +37,16 @@ chmod 755 "$tmp/zwieback-$arch"
 ver=$("$tmp/zwieback-$arch" version 2>/dev/null) ||
 	die "zwieback-$arch won't run on this machine ($(uname -m)); nothing was changed"
 
+# Write next to the target, flush it to disk, then rename over the old one.
+# Without the flush, a reboot soon after installing (Refresh+Power) can leave
+# a 0-byte file, which the shell then "runs" as an empty script.
 mkdir -p "$(dirname "$DEST")"
-install -m 755 "$tmp/zwieback-$arch" "$DEST"
+install -m 755 "$tmp/zwieback-$arch" "$DEST.new"
+sync "$DEST.new" 2>/dev/null || sync
+mv -f "$DEST.new" "$DEST"
+sync
+[ -s "$DEST" ] && (grep " zwieback-$arch\$" "$tmp/SHA256SUMS" | sed "s| zwieback-$arch\$| $DEST|" | sha256sum -c -) >/dev/null 2>&1 ||
+	die "installed file at $DEST doesn't match; run the installer again"
 echo "==> Installed $ver to $DEST"
 cat <<'MSG'
 
