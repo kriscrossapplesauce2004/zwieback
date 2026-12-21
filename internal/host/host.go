@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // Arch returns the Linux architecture name for this binary (x86_64, aarch64).
@@ -93,19 +95,25 @@ func WhitelistPath(path string) error {
 		if !IsChromeOS() {
 			return nil
 		}
-		if err := mountSecurityfs(sec); err != nil {
+		mounted, err := mountSecurityfs(sec)
+		if err != nil {
 			return fmt.Errorf("mount securityfs: %w", err)
+		}
+		if mounted {
+			defer unix.Unmount(sec, 0)
 		}
 		if _, err := os.Stat(policies); err != nil {
 			return nil // kernel without the policy knobs; nothing to do
 		}
 	}
-	// Order matters: touching allow_symlink first avoids a kernel crash on
-	// chromeos-5.15 (crouton learned this the hard way).
-	for _, knob := range []string{"allow_symlink", "allow_fifo"} {
-		if err := os.WriteFile(filepath.Join(policies, knob), []byte(path), 0); err != nil {
-			return fmt.Errorf("whitelist %s for %s: %w", knob, path, err)
+	return withWritable(sec, func() error {
+		// Order matters: touching allow_symlink first avoids a kernel crash
+		// on chromeos-5.15 (crouton learned this the hard way).
+		for _, knob := range []string{"allow_symlink", "allow_fifo"} {
+			if err := os.WriteFile(filepath.Join(policies, knob), []byte(path), 0); err != nil {
+				return fmt.Errorf("whitelist %s for %s: %w", knob, path, err)
+			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
