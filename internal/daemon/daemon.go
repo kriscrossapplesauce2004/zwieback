@@ -83,7 +83,17 @@ func Run(name string) (err error) {
 	d.gpu = gpu.Detect()
 	logger.Printf("gpu: %s", d.gpu)
 	if m.Desktop {
-		if err := gpu.WriteDenialConf(d.c.Root, d.gpu); err != nil {
+		mali := false
+		if m.GPU == "mali" {
+			// Restaged every start: a ChromeOS update can bring a new blob.
+			if lib, err := gpu.PrepareMali(d.c.Root); err != nil {
+				logger.Printf("gpu: Mali driver mode unavailable, using %s: %v", d.gpu, err)
+			} else {
+				mali = true
+				logger.Printf("gpu: Mali driver mode (experimental), using the host's %s", lib)
+			}
+		}
+		if err := gpu.WriteDenialConf(d.c.Root, d.gpu, mali); err != nil {
 			logger.Printf("gpu: writing session.conf: %v", err)
 		}
 	}
@@ -399,8 +409,14 @@ func (d *daemon) applyPlugins(rt string, sessionPid int) {
 		d.log.Printf("plugins: denial-plugins apply failed: %v; will retry at the next login, or run it yourself in a Denial terminal", err)
 		return
 	}
+	// Reload first: `zwieback gpu` may have changed the file since we started.
+	m := d.meta
+	if fresh, err := meta.Load(d.meta.Name); err == nil {
+		m = fresh
+	}
+	m.PluginsPending = false
 	d.meta.PluginsPending = false
-	if err := d.meta.Save(); err != nil {
+	if err := m.Save(); err != nil {
 		d.log.Printf("plugins: saving metadata: %v", err)
 	}
 	d.log.Printf("plugins: %s applied", d.meta.Rice)

@@ -288,6 +288,11 @@ func (archLinux) installDenial(ctx context.Context, c *chroot.Chroot, o Options)
 	return pacman(c, o.Log, append([]string{"-S", "--noconfirm", "--needed"}, pkgs...)...)
 }
 
+// ArchInstall installs packages into an existing Arch chroot.
+func ArchInstall(c *chroot.Chroot, log io.Writer, pkgs ...string) error {
+	return pacman(c, log, append([]string{"-S", "--noconfirm", "--needed"}, pkgs...)...)
+}
+
 // selectRice puts the rice in the user's Denial plugin selection. Building
 // it needs a running Denial, so the daemon runs `denial-plugins apply` once
 // the first session is up.

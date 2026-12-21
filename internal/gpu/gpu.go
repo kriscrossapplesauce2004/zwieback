@@ -123,7 +123,8 @@ const marker = "# Managed by zwieback."
 
 // WriteDenialConf writes /etc/denial/session.conf inside the chroot rooted at
 // root, unless the user has taken the file over (removed the marker line).
-func WriteDenialConf(root string, i Info) error {
+// mali selects ChromeOS's Mali driver (see PrepareMali).
+func WriteDenialConf(root string, i Info, mali bool) error {
 	p := filepath.Join(root, "etc/denial/session.conf")
 	if b, err := os.ReadFile(p); err == nil && !strings.HasPrefix(string(b), marker) {
 		return nil
@@ -134,10 +135,14 @@ func WriteDenialConf(root string, i Info) error {
 	var b strings.Builder
 	b.WriteString(marker + " Delete this line to stop zwieback rewriting this file.\n")
 	fmt.Fprintf(&b, "# Detected: %s\n", i)
-	fmt.Fprintf(&b, "DENIAL_DRM_DEVICE=%s\n", i.Card)
-	if i.Software {
+	switch {
+	case mali:
+		b.WriteString(maliConf(i))
+	case i.Software:
+		fmt.Fprintf(&b, "DENIAL_DRM_DEVICE=%s\n", i.Card)
 		b.WriteString("LIBGL_ALWAYS_SOFTWARE=1\n")
-	} else {
+	default:
+		fmt.Fprintf(&b, "DENIAL_DRM_DEVICE=%s\n", i.Card)
 		fmt.Fprintf(&b, "DENIAL_RENDER_DEVICE=%s\n", i.Render)
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

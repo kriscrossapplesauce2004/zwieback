@@ -440,7 +440,7 @@ func (c *Chroot) LookupUser(name string) (*User, error) {
 func HostDeviceGroups() []uint32 {
 	seen := map[uint32]bool{}
 	var out []uint32
-	for _, glob := range []string{"/dev/dri/*", "/dev/snd/*"} {
+	for _, glob := range []string{"/dev/dri/*", "/dev/snd/*", "/dev/mali*"} {
 		ms, _ := filepath.Glob(glob)
 		for _, m := range ms {
 			var st unix.Stat_t

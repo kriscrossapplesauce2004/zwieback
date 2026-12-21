@@ -5,10 +5,12 @@ export CGO_ENABLED := 0
 .PHONY: all test clean publish dist/VERSION
 all: dist/zwieback-x86_64 dist/zwieback-aarch64 dist/SHA256SUMS dist/VERSION
 
-dist/zwieback-x86_64: $(shell find . -name '*.go') go.mod go.sum
+SRC := $(shell find . -name '*.go') go.mod go.sum internal/gpu/malishim/libEGL.so.1
+
+dist/zwieback-x86_64: $(SRC)
 	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o $@ ./cmd/zwieback
 
-dist/zwieback-aarch64: $(shell find . -name '*.go') go.mod go.sum
+dist/zwieback-aarch64: $(SRC)
 	GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o $@ ./cmd/zwieback
 
 dist/SHA256SUMS: dist/zwieback-x86_64 dist/zwieback-aarch64

@@ -17,6 +17,8 @@ Chroots:
   enter    [-n name] [-u user] [-- cmd...]      shell (or command) in a chroot
   list                                          list chroots
   delete   -n name                              delete a chroot
+  gpu      [-n name] [auto|mali]                show or set GPU mode (mali: ChromeOS's
+                                                Mali driver, experimental)
 
 Desktop sessions ("VTs"; slot 1 is ChromeOS):
   start    [-n name] [-s slot] [-- cmd...]      start a Wayland session (default: Denial)
@@ -45,6 +47,7 @@ func main() {
 		"switch": cmdSwitch,
 		"stop":   cmdStop,
 		"status": cmdStatus,
+		"gpu":    cmdGPU,
 		"daemon": cmdDaemon,
 		"version": func([]string) error {
 			fmt.Println("zwieback", version)

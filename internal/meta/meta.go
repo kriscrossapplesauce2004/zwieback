@@ -23,8 +23,11 @@ type Meta struct {
 	Rice string `json:"rice,omitempty"`
 	// PluginsPending means the selection still has to be built and applied
 	// from inside a running Denial session.
-	PluginsPending bool      `json:"plugins_pending,omitempty"`
-	Created        time.Time `json:"created"`
+	PluginsPending bool `json:"plugins_pending,omitempty"`
+	// GPU is the rendering mode: "" picks Mesa (or software), "mali" borrows
+	// ChromeOS's Mali driver for the compositor.
+	GPU     string    `json:"gpu,omitempty"`
+	Created time.Time `json:"created"`
 }
 
 // Load reads metadata for name.

@@ -87,6 +87,7 @@ create   [-n name] [-u user] [--no-desktop] [--no-rice]
 enter    [-n name] [-u user] [-- cmd...]      shell (or command) in a chroot
 list                                          list chroots
 delete   -n name                              delete a chroot
+gpu      [-n name] [auto|mali]                show or set the GPU mode (see below)
 start    [-n name] [-s slot] [-- cmd...]      start a Wayland session (default: Denial)
 switch   slot                                 switch to a slot (1 = ChromeOS)
 stop     [-s slot | --all]                    stop a session, or everything
@@ -118,7 +119,20 @@ status                                        show sessions
 
 - **Untested on real hardware.** Most likely to break: Chrome's `DisplayService` behaviour on current ChromeOS, and suspend/resume while Linux is on screen. If the screen gets stuck, `zwieback switch 1` from SSH or a Linux terminal, or `sudo zwieback stop --all`.
 - **Ctrl+Alt+Shift+top-row works everywhere** (zwieback samples held keys, so the compositor's keyboard grab doesn't hide it). **Ctrl+Alt+F1 inside Linux** depends on the compositor and relies on your keyboard's top row sending F-keys (newer "Vivaldi" keyboards do). Older keyboards send Back/Forward media keys, which compositors don't treat as VT switches. Use `zwieback switch 1` from a terminal, or bind a key in your compositor to run it.
-- **Some ARM Chromebooks ship a GPU driver Mesa can't use** (ARM's proprietary Mali `kbase` driver instead of panfrost/panthor). There Denial falls back to CPU rendering: it works, but it's slow, so turn the glass/blur effects down. `zwieback status` shows what was detected.
+- **Some ARM Chromebooks ship a GPU driver Mesa can't use** (ARM's proprietary Mali `kbase` driver instead of panfrost/panthor; MediaTek boards like corsola/steelix are all like this). By default Denial falls back to CPU rendering there: it works, but it's slow, so turn the glass/blur effects down. `sudo zwieback gpu` shows what was detected. For those boards there's an experimental way out, below.
+
+### Experimental: ChromeOS's Mali driver (`zwieback gpu mali`)
+
+ChromeOS already has working userspace for that GPU: `/usr/lib64/libmali.so.*`, the driver Chrome renders with. Its EGL is Chrome's surfaceless flavour (no GBM, no Wayland), but after opening its display Denial only needs contexts and dma-buf images, which it does have. So:
+
+```sh
+sudo zwieback gpu mali -n arch   # then stop the session and start it again
+sudo zwieback gpu auto -n arch   # back to Mesa/software if Denial won't come up
+```
+
+What that does: installs `libc++` in the chroot (libmali is C++), copies the host's libmali to `/usr/local/lib/zwieback-mali/` with its symbol-version table dropped (ChromeOS builds it with `DT_RELR` but without the `GLIBC_ABI_DT_RELR` marker Arch's glibc demands, so it refuses to load it otherwise), and puts a 5-function EGL shim in front of it (`internal/gpu/malishim/egl.c`) that hands Denial's GBM display request libmali's default display. Mesa's GBM still allocates the scanout buffers (dumb buffers on the display device), and libmali imports them. The daemon re-copies the blob each start, so ChromeOS updates are picked up. The blob is never shipped with zwieback; its license doesn't allow it, and every Mali Chromebook already has its own.
+
+Limits: only the compositor and shell get the GPU. Apps still render in software, because this libmali can't do Wayland surfaces (the shim scrubs its library path so apps and Xwayland don't even try). The shim and patcher are tested against the real corsola blob under emulation (it loads, the GBM display maps, every EGL/GLES entry point resolves), but nobody has watched Denial render through it on hardware yet, since that needs `/dev/mali0`.
 - **No systemd.** Services that only start through systemd don't run. Arch's polkit now relies on systemd socket activation for its auth helper, so graphical password prompts may not work. `sudo` in a terminal does.
 - **The rice build hasn't been watched on real hardware.** This VM has no GPU, so Denial can't start here and `denial-plugins apply` was never run against a live session. The selection step and the daemon's first-login trigger are tested; the compile itself is up to Denial's plugin manager.
 - **No audio, clipboard sharing or Downloads folder yet.** v1 is deliberately basic.
@@ -140,6 +154,8 @@ make test   # go vet + unit tests
 make all    # dist/zwieback-x86_64, dist/zwieback-aarch64 (static, CGO off)
 make publish VERSION=v0.1.1   # build and force-push dist/ to the bin branch
 ```
+
+`internal/gpu/malishim/libEGL.so.1` is committed and embedded; rebuild it from `egl.c` with `scripts/build-malishim.sh SYSROOT` (clang, lld and an aarch64 glibc sysroot, such as an Arch Linux ARM chroot).
 
 Distro plugins live in `internal/distro`: implement `Distro` (fetch and verify a rootfs, configure it, name a default session) and `Register` it.
 
